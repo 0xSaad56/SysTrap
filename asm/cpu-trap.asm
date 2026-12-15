@@ -13,28 +13,34 @@ global systrap_cpuid_probe
 
 ; ------------------------------------------------------------------------------
 ; uint64_t get_rflags(void)
+; Returns the CPU's 64-bit RFLAGS register (status & control switches) to C.
 ; ------------------------------------------------------------------------------
 get_rflags:
+    ; You cannot directly "mov rax, rflags", so we push RFLAGS onto the stack
+    ; and pop it straight into rax (the return value register).
     pushfq
     pop rax
     ret
 
 ; ------------------------------------------------------------------------------
 ; void set_trap_flag(void)
+; Turns ON bit 8 (0x0100 = Trap Flag / TF) in RFLAGS so the CPU pauses after
+; every single instruction (hardware single-step mode, raises SIGTRAP).
 ; ------------------------------------------------------------------------------
 set_trap_flag:
-    pushfq
-    or qword [rsp], 0x0100
-    popfq
+    pushfq                          ; Save current RFLAGS onto the stack
+    or qword [rsp], 0x0100          ; Force bit 8 (Trap Flag) to 1 using OR
+    popfq                           ; Load the updated flags back into the CPU
     ret
 
 ; ------------------------------------------------------------------------------
 ; void clear_trap_flag(void)
+; Turns OFF bit 8 (0x0100 = Trap Flag / TF) in RFLAGS to stop single-stepping.
 ; ------------------------------------------------------------------------------
 clear_trap_flag:
-    pushfq
-    and qword [rsp], ~0x0100
-    popfq
+    pushfq                          ; Save current RFLAGS onto the stack
+    and qword [rsp], ~0x0100        ; Clear bit 8 to 0 using AND with inverted mask
+    popfq                           ; Load the updated flags back into the CPU
     ret
 
 ; ------------------------------------------------------------------------------
@@ -50,66 +56,72 @@ clear_trap_flag:
 ;   +40 : char     brand[52]
 ; ------------------------------------------------------------------------------
 systrap_cpuid_probe:
+    ; Safety check: if C passed a NULL pointer in rdi, exit immediately.
     test rdi, rdi
     jz .probe_done
 
+    ; Save rbx and r12 on the stack because System V ABI requires us to preserve
+    ; them, and the cpuid instruction overwrites rbx.
     push rbx
     push r12
-    mov r12, rdi            ; preserve out ptr across cpuid
+    mov r12, rdi            ; Keep the C struct pointer safe in r12
 
-    ; Zero struct (92 bytes)
+    ; Clear the entire 92-byte C struct to 0 (23 * 4 bytes = 92 bytes).
     xor eax, eax
-    mov rcx, 23             ; 23 * 4 = 92 bytes
+    mov rcx, 23
     rep stosd
 
-    ; Leaf 0: Max basic leaf + Vendor String (EBX, EDX, ECX)
+    ; --- Block 1: Leaf 0 = Get max supported CPUID leaf + 12-char Vendor Name ---
+    ; CPUID writes the vendor string (e.g. "GenuineIntel") into ebx, edx, ecx.
     xor eax, eax
     cpuid
-    mov r8d, eax            ; max basic leaf
+    mov r8d, eax            ; Save max basic leaf number in r8d
     mov dword [r12 + 24], ebx
     mov dword [r12 + 28], edx
     mov dword [r12 + 32], ecx
-    mov byte  [r12 + 36], 0
+    mov byte  [r12 + 36], 0 ; Null-terminate vendor string
 
-    ; Leaf 1: POPCNT (ECX bit 23), AES-NI (ECX bit 25)
+    ; --- Block 2: Leaf 1 = Check POPCNT (bit 23) and AES-NI (bit 25) in ecx ---
     cmp r8d, 1
     jb .check_ext
     mov eax, 1
     xor ecx, ecx
     cpuid
-    bt ecx, 23
-    setc byte [r12 + 20]    ; has_popcnt
+    bt ecx, 23              ; Test bit 23 -> sets Carry Flag (CF) if supported
+    setc byte [r12 + 20]    ; Store 1 or 0 into has_popcnt
     bt ecx, 25
-    setc byte [r12 + 12]    ; has_aes
+    setc byte [r12 + 12]    ; Store 1 or 0 into has_aes
 
-    ; Leaf 7 subleaf 0: AVX2 (EBX bit 5), BMI2 (EBX bit 8), SHA-NI (EBX bit 29)
+    ; --- Block 3: Leaf 7 = Check AVX2 (bit 5), BMI2 (bit 8), SHA-NI (bit 29) ---
     cmp r8d, 7
     jb .check_ext
     mov eax, 7
     xor ecx, ecx
     cpuid
     bt ebx, 5
-    setc byte [r12 + 0]     ; has_avx2
+    setc byte [r12 + 0]     ; Store 1 or 0 into has_avx2
     bt ebx, 8
-    setc byte [r12 + 8]     ; has_bmi2
+    setc byte [r12 + 8]     ; Store 1 or 0 into has_bmi2
     bt ebx, 29
-    setc byte [r12 + 4]     ; has_sha_ni
+    setc byte [r12 + 4]     ; Store 1 or 0 into has_sha_ni
 
 .check_ext:
+    ; Ask CPU for the highest extended CPUID leaf it supports.
     mov eax, 0x80000000
     cpuid
     mov r8d, eax
 
-    ; Leaf 0x80000001: RDTSCP (EDX bit 27)
+    ; --- Block 4: Leaf 0x80000001 = Check RDTSCP instruction (edx bit 27) ---
     cmp r8d, 0x80000001
     jb .probe_pop
     mov eax, 0x80000001
     xor ecx, ecx
     cpuid
     bt edx, 27
-    setc byte [r12 + 16]    ; has_rdtscp
+    setc byte [r12 + 16]    ; Store 1 or 0 into has_rdtscp
 
-    ; Leaves 0x80000002..0x80000004: 48-byte Processor Brand String
+    ; --- Block 5: Leaves 0x80000002..4 = Read 48-byte CPU Brand String ---
+    ; Each call returns 16 ASCII characters across eax, ebx, ecx, edx.
     cmp r8d, 0x80000004
     jb .probe_pop
 
@@ -133,9 +145,10 @@ systrap_cpuid_probe:
     mov dword [r12 + 76], ebx
     mov dword [r12 + 80], ecx
     mov dword [r12 + 84], edx
-    mov byte  [r12 + 88], 0
+    mov byte  [r12 + 88], 0 ; Null-terminate brand string
 
 .probe_pop:
+    ; Restore callee-saved registers before returning to C.
     pop r12
     pop rbx
 .probe_done:

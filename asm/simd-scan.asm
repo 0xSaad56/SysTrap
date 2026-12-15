@@ -20,51 +20,61 @@ global avx2_byte_histogram
 
 ; ------------------------------------------------------------------------------
 ; int avx2_scan_elf_magic(const void *buf, size_t len)
+; Scans a memory buffer (rdi = buf, rsi = len) for "\x7fELF" (hidden Linux binary).
+; Returns 1 in eax if found, 0 if not found.
 ; ------------------------------------------------------------------------------
 avx2_scan_elf_magic:
+    ; Safety check: quit if pointer is NULL or buffer is shorter than 4 bytes.
     test rdi, rdi
     jz .not_found
     cmp rsi, 4
     jb .not_found
 
-    mov r8d, 0x464c457f     ; 32-bit ELF magic "\x7fELF"
+    ; Quick check: if the very first 4 bytes are "\x7fELF" (0x464c457f), return 1 now.
+    mov r8d, 0x464c457f     ; 32-bit ELF magic "\x7fELF" (little-endian)
     cmp dword [rdi], r8d
     je .found
 
+    ; Fill all 32 lanes of ymm1 with the first magic byte (0x7f).
     mov eax, 0x7f
     vmovd xmm1, eax
     vpbroadcastb ymm1, xmm1
 
-    mov rcx, rdi
-    lea rdx, [rdi + rsi - 4]
+    mov rcx, rdi            ; rcx = current scan cursor
+    lea rdx, [rdi + rsi - 4]; rdx = last valid 4-byte start address
 
 .simd_loop:
+    ; If fewer than 32 bytes remain, switch to the 1-by-1 scalar cleanup loop.
     lea rax, [rcx + 32]
     cmp rax, rdx
     ja .scalar_loop
 
+    ; Load 32 bytes at once, compare all 32 against 0x7f, and pack results into eax.
     vmovdqu ymm0, [rcx]
     vpcmpeqb ymm2, ymm0, ymm1
-    vpmovmskb eax, ymm2
+    vpmovmskb eax, ymm2     ; Each bit i in eax is 1 if byte i == 0x7f
     test eax, eax
-    jz .simd_advance
+    jz .simd_advance        ; If eax == 0, none of the 32 bytes is 0x7f -> skip!
 
 .simd_check_bits:
-    bsf r9d, eax
+    ; At least one 0x7f was found! Find its slot (0..31) and check all 4 bytes.
+    bsf r9d, eax            ; Bit Scan Forward: r9d = index of lowest 1 bit
     lea r10, [rcx + r9]
     cmp r10, rdx
     ja .simd_advance
-    cmp dword [r10], r8d
+    cmp dword [r10], r8d    ; Do all 4 bytes at [r10] equal "\x7fELF"?
     je .found_simd
 
-    blsr eax, eax
+    blsr eax, eax           ; Clear that checked bit and loop if more 0x7f exist
     jnz .simd_check_bits
 
 .simd_advance:
+    ; Advance by 29 (not 32) so a 4-byte "\x7fELF" split across chunks isn't missed.
     add rcx, 29
     jmp .simd_loop
 
 .scalar_loop:
+    ; Check any remaining tail bytes (< 32) one byte at a time.
     cmp rcx, rdx
     ja .not_found
     cmp dword [rcx], r8d
@@ -74,6 +84,7 @@ avx2_scan_elf_magic:
 
 .found_simd:
 .found:
+    ; Clear upper YMM bits before returning to avoid SSE/AVX transition penalties.
     vzeroupper
     mov eax, 1
     ret
@@ -85,13 +96,18 @@ avx2_scan_elf_magic:
 
 ; ------------------------------------------------------------------------------
 ; int avx2_scan_shellcode(const void *buf, size_t len)
+; Scans memory 32 bytes at a time for raw x86 syscall opcodes:
+;   0x0F 0x05 (64-bit syscall) or 0xCD 0x80 (legacy int 0x80).
+; Returns 1 if found, 0 if not found.
 ; ------------------------------------------------------------------------------
 avx2_scan_shellcode:
+    ; Safety check: quit if NULL or shorter than 2 bytes.
     test rdi, rdi
     jz .sc_not_found
     cmp rsi, 2
     jb .sc_not_found
 
+    ; Fill ymm1 with 0x0f (1st byte of syscall) and ymm3 with 0xcd (1st byte of int 0x80).
     mov eax, 0x0f
     vmovd xmm1, eax
     vpbroadcastb ymm1, xmm1
@@ -104,10 +120,12 @@ avx2_scan_shellcode:
     lea rdx, [rdi + rsi - 2]
 
 .sc_simd_loop:
+    ; If fewer than 32 bytes left, finish in .sc_scalar_loop.
     lea rax, [rcx + 32]
     cmp rax, rdx
     ja .sc_scalar_loop
 
+    ; Load 32 bytes once and check for 0x0f bytes first.
     vmovdqu ymm0, [rcx]
     vpcmpeqb ymm2, ymm0, ymm1
     vpmovmskb eax, ymm2
@@ -115,16 +133,19 @@ avx2_scan_shellcode:
     jnz .sc_check_syscall_bits
 
 .sc_after_syscall:
+    ; Reuse the same 32 bytes in ymm0 to check for 0xcd bytes.
     vpcmpeqb ymm4, ymm0, ymm3
     vpmovmskb eax, ymm4
     test eax, eax
     jnz .sc_check_int80_bits
 
 .sc_simd_advance:
+    ; Advance by 31 so a 2-byte opcode on a chunk boundary isn't skipped.
     add rcx, 31
     jmp .sc_simd_loop
 
 .sc_check_syscall_bits:
+    ; For each 0x0f found, verify if the very next byte is 0x05 (syscall).
     bsf r9d, eax
     lea r10, [rcx + r9]
     cmp r10, rdx
@@ -137,6 +158,7 @@ avx2_scan_shellcode:
     jmp .sc_after_syscall
 
 .sc_check_int80_bits:
+    ; For each 0xcd found, verify if the very next byte is 0x80 (int 0x80).
     bsf r9d, eax
     lea r10, [rcx + r9]
     cmp r10, rdx
@@ -149,11 +171,12 @@ avx2_scan_shellcode:
     jmp .sc_simd_advance
 
 .sc_scalar_loop:
+    ; Check leftover tail bytes (< 32) one byte at a time.
     cmp rcx, rdx
     ja .sc_not_found
-    cmp word [rcx], 0x050f
+    cmp word [rcx], 0x050f          ; 0x0f 0x05 in little-endian
     je .sc_found
-    cmp word [rcx], 0x80cd
+    cmp word [rcx], 0x80cd          ; 0xcd 0x80 in little-endian
     je .sc_found
     inc rcx
     jmp .sc_scalar_loop
@@ -171,20 +194,23 @@ avx2_scan_shellcode:
 
 ; ------------------------------------------------------------------------------
 ; int avx2_scan_nop_sled(const void *buf, size_t len)
-; Detects >= 16 consecutive 0x90 (NOP) bytes at 32 bytes/cycle.
-; rdi = buf, rsi = len
+; Detects >= 16 consecutive 0x90 (NOP = "No Operation") bytes in memory.
+; Attackers put NOP sleds as a landing pad before shellcode.
+; rdi = buf, rsi = len. Returns 1 if found, 0 if not.
 ; ------------------------------------------------------------------------------
 avx2_scan_nop_sled:
+    ; Safety check: quit if NULL or buffer is shorter than 16 bytes.
     test rdi, rdi
     jz .nop_not_found
     cmp rsi, 16
     jb .nop_not_found
 
+    ; Fill all 32 lanes of ymm1 with 0x90 (NOP opcode).
     mov eax, 0x90
     vmovd xmm1, eax
     vpbroadcastb ymm1, xmm1
 
-    xor r8d, r8d            ; running consecutive 0x90 counter
+    xor r8d, r8d            ; r8d = running streak of consecutive 0x90 bytes
     mov rcx, rdi
     lea rdx, [rdi + rsi]
 
@@ -193,22 +219,24 @@ avx2_scan_nop_sled:
     cmp rax, rdx
     ja .nop_scalar_loop
 
+    ; Compare 32 bytes at once against 0x90.
     vmovdqu ymm0, [rcx]
     vpcmpeqb ymm2, ymm0, ymm1
     vpmovmskb eax, ymm2
     test eax, eax
     jnz .nop_has_bits
 
-    ; Fast skip: zero 0x90 bytes in entire 32-byte chunk
+    ; Fast skip: if no 0x90 exists in this 32-byte block, reset streak to 0.
     xor r8d, r8d
     add rcx, 32
     jmp .nop_simd_loop
 
 .nop_has_bits:
+    ; If all 32 bits are 1 (0xffffffff), that's 32 NOPs in a row -> instant match!
     cmp eax, 0xffffffff
-    je .nop_found           ; 32 consecutive 0x90 bytes -> instant hit
+    je .nop_found
 
-    ; Count consecutive 0x90 bytes across this 32-byte chunk
+    ; Otherwise walk the 32 bits to see if consecutive 1s ever reach 16.
     mov r9d, 32
 .nop_bit_loop:
     test eax, 1
@@ -228,6 +256,7 @@ avx2_scan_nop_sled:
     jmp .nop_simd_loop
 
 .nop_scalar_loop:
+    ; Check remaining tail bytes (< 32) one byte at a time.
     cmp rcx, rdx
     jae .nop_not_found
     cmp byte [rcx], 0x90
@@ -411,10 +440,12 @@ avx2_memmem:
 
 ; ------------------------------------------------------------------------------
 ; void avx2_byte_histogram(const uint8_t *data, size_t len, uint32_t out_freq[256])
-; 4-way independent unrolled histogram + AVX2 vpaddd merge (breaks store-to-load stalls)
-; rdi = data, rsi = len, rdx = out_freq
+; Counts how many times each byte value (0..255) appears in a buffer.
+; Used by src/entropy.c to compute Shannon Entropy (to detect packed/encrypted code).
+; rdi = data, rsi = len, rdx = out_freq (256 x 32-bit counters = 1024 bytes)
 ; ------------------------------------------------------------------------------
 avx2_byte_histogram:
+    ; Safety check: quit if NULL; if len == 0, just zero out_freq and return.
     test rdi, rdi
     jz .hist_ret
     test rdx, rdx
@@ -422,12 +453,14 @@ avx2_byte_histogram:
     test rsi, rsi
     jz .hist_zero_out
 
+    ; Allocate 4 separate 256-entry tables on the stack (4 * 1024 = 4096 bytes),
+    ; aligned to 32 bytes so AVX2 vmovdqa/vpaddd can merge them cleanly.
     push rbp
     mov rbp, rsp
     sub rsp, 4128
-    and rsp, -32            ; 32-byte aligned 4 * 1024 = 4096 byte scratch
+    and rsp, -32
 
-    ; Zero 4096-byte scratch via AVX2
+    ; Clear all 4096 bytes of scratch memory to 0 using 32-byte AVX2 stores.
     vpxor ymm0, ymm0, ymm0
     xor rcx, rcx
 .hist_clear:
@@ -436,7 +469,8 @@ avx2_byte_histogram:
     cmp rcx, 4096
     jb .hist_clear
 
-    ; 4-way unrolled scalar accumulation into 4 disjoint tables
+    ; Process 4 bytes per loop into 4 separate tables so consecutive identical
+    ; bytes don't stall the CPU pipeline waiting on the same memory address.
     cmp rsi, 4
     jb .hist_tail
 .hist_loop4:
@@ -454,6 +488,7 @@ avx2_byte_histogram:
     jae .hist_loop4
 
 .hist_tail:
+    ; Count any leftover 1..3 bytes into the first table.
     test rsi, rsi
     jz .hist_merge
 .hist_tail_loop:
@@ -464,6 +499,8 @@ avx2_byte_histogram:
     jnz .hist_tail_loop
 
 .hist_merge:
+    ; Add all 4 tables together, 8 uint32_t counters at a time, using AVX2 vpaddd
+    ; and store the final totals into out_freq (rdx).
     xor rcx, rcx
 .hist_merge_loop:
     vmovdqa ymm0, [rsp + rcx]
@@ -475,6 +512,7 @@ avx2_byte_histogram:
     cmp rcx, 1024
     jb .hist_merge_loop
 
+    ; Clean up YMM state, restore stack pointer, and return.
     vzeroupper
     mov rsp, rbp
     pop rbp

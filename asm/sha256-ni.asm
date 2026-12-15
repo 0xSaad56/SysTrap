@@ -54,27 +54,30 @@ section .text
 global systrap_sha256_ni_transform
 
 systrap_sha256_ni_transform:
+        ; If there are 0 blocks to hash, return immediately.
         test    rdx, rdx
-        jz      .done                   ; nblocks == 0 -> nothing to do
+        jz      .done
 
-        ; ---- Load and reorder the incoming state into ABEF / CDGH ----
-        movdqu  xmm7, [rdi]             ; DCBA  (state[0..3])
-        movdqu  xmm2, [rdi + 16]        ; HGFE  (state[4..7])
+        ; --- Block 1: Load 8 SHA-256 state words (A..H) and reorder for Intel SHA-NI ---
+        ; Intel's sha256rnds2 instruction expects xmm1 = {A,B,E,F} and xmm2 = {C,D,G,H}.
+        movdqu  xmm7, [rdi]             ; Load state[0..3]
+        movdqu  xmm2, [rdi + 16]        ; Load state[4..7]
 
-        pshufd  xmm7, xmm7, 0xB1        ; CDAB
-        pshufd  xmm2, xmm2, 0x1B        ; EFGH
-        movdqa  xmm1, xmm7              ; CDAB
-        palignr xmm1, xmm2, 8           ; STATE0 = ABEF
-        pblendw xmm2, xmm7, 0xF0        ; STATE1 = CDGH
+        pshufd  xmm7, xmm7, 0xB1
+        pshufd  xmm2, xmm2, 0x1B
+        movdqa  xmm1, xmm7
+        palignr xmm1, xmm2, 8           ; xmm1 = ABEF
+        pblendw xmm2, xmm7, 0xF0        ; xmm2 = CDGH
 
-        movdqa  xmm10, [BSWAP_MASK]
+        movdqa  xmm10, [BSWAP_MASK]     ; Mask to flip big-endian file bytes to little-endian
 
 .loop:
-        ; Save the per-block entry state for the final feed-forward add.
-        movdqa  xmm8, xmm1              ; ABEF_SAVE
-        movdqa  xmm9, xmm2              ; CDGH_SAVE
+        ; --- Block 2: Save current state before running the 64 SHA-256 rounds ---
+        movdqa  xmm8, xmm1              ; Save ABEF for feed-forward addition at end
+        movdqa  xmm9, xmm2              ; Save CDGH for feed-forward addition at end
 
-        ; ---- Rounds 0-3 ----
+        ; --- Block 3: Rounds 0..15 (load 64-byte block, byte-swap, add K256, run sha256rnds2) ---
+        ; Each sha256rnds2 runs 2 SHA-256 rounds in hardware at once.
         movdqu  xmm0, [rsi]
         pshufb  xmm0, xmm10
         movdqa  xmm3, xmm0              ; MSG0
@@ -254,20 +257,20 @@ systrap_sha256_ni_transform:
         pshufd  xmm0, xmm0, 0x0E
         sha256rnds2 xmm1, xmm2
 
-        ; ---- Feed-forward: add saved block-entry state ----
+        ; --- Block 4: Feed-forward (add saved entry state back) and loop to next 64-byte block ---
         paddd   xmm1, xmm8
         paddd   xmm2, xmm9
 
-        add     rsi, 64
-        dec     rdx
+        add     rsi, 64                 ; Advance data pointer to next 64-byte block
+        dec     rdx                     ; Decrement remaining block count
         jnz     .loop
 
-        ; ---- Reorder ABEF / CDGH back into A..H and store ----
-        pshufd  xmm7, xmm1, 0x1B        ; FEBA
-        pshufd  xmm2, xmm2, 0xB1        ; DCHG
+        ; --- Block 5: Reorder ABEF / CDGH back to normal A..H order and store into state[8] ---
+        pshufd  xmm7, xmm1, 0x1B
+        pshufd  xmm2, xmm2, 0xB1
         movdqa  xmm1, xmm7
-        pblendw xmm1, xmm2, 0xF0        ; DCBA  (state[0..3])
-        palignr xmm2, xmm7, 8           ; HGFE  (state[4..7])
+        pblendw xmm1, xmm2, 0xF0        ; state[0..3]
+        palignr xmm2, xmm7, 8           ; state[4..7]
         movdqu  [rdi], xmm1
         movdqu  [rdi + 16], xmm2
 
