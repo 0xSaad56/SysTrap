@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="chassis" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171a22"/>
+      <stop offset="100%" stop-color="#090a0d"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f3b664"/>
+      <stop offset="55%" stop-color="#e59838"/>
+      <stop offset="100%" stop-color="#b9721b"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#e4e7ed"/>
+      <stop offset="100%" stop-color="#8c94a3"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Matte Graphite Monolith Chassis -->
+  <rect x="28" y="28" width="456" height="456" rx="96" fill="url(#chassis)" stroke="#2e3442" stroke-width="6"/>
+  <rect x="44" y="44" width="424" height="424" rx="82" fill="none" stroke="#1e232e" stroke-width="2"/>
+
+  <!-- Precision Corner Calibration Marks -->
+  <path d="M124 88 H94 V118 M388 88 H418 V118 M124 424 H94 V394 M388 424 H418 V394"
+        fill="none" stroke="#363d4d" stroke-width="5" stroke-linecap="square"/>
+
+  <!-- Outer Chamfered Hardware Containment Gate -->
+  <polygon points="256,88 398,170 398,342 256,424 114,342 114,170"
+           fill="#0d0f14" stroke="url(#amber)" stroke-width="10" stroke-linejoin="miter"/>
+
+  <!-- Interlocking Trap Brackets (Syscall Boundary) -->
+  <path d="M214 148 L156 182 V330 L214 364" fill="none" stroke="url(#steel)" stroke-width="16" stroke-linecap="square" stroke-linejoin="miter"/>
+  <path d="M298 148 L356 182 V330 L298 364" fill="none" stroke="url(#steel)" stroke-width="16" stroke-linecap="square" stroke-linejoin="miter"/>
+
+  <!-- Core Intercept Vector & Precision Node -->
+  <path d="M196 256 H228 L244 214 L268 298 L284 256 H316"
+        fill="none" stroke="url(#amber)" stroke-width="14" stroke-linecap="square" stroke-linejoin="miter"/>
+  <rect x="247" y="247" width="18" height="18" rx="3" fill="#e59838" stroke="#090a0d" stroke-width="4"/>
+</svg>

@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SysTrap Studio — Dynamic Syscall Forensics</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/fonts/fonts.css">
+  <link rel="stylesheet" href="studio.css?v=3.2.0">
+</head>
+<body class="theme-graphite is-idle">
+
+  <!-- Target & Presets Slide-Over Drawer Backdrop -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+
+  <!-- Target & Presets Slide-Over Drawer -->
+  <aside id="presets-drawer" class="presets-drawer">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <span class="drawer-title">Target binary &amp; catalog</span>
+        <span class="drawer-sub">Select a sample or load any executable on disk</span>
+      </div>
+      <button id="btn-close-drawer" class="btn-icon" title="Close drawer" aria-label="Close drawer">×</button>
+    </div>
+
+    <div class="drawer-content">
+      <div class="drawer-section">
+        <div class="file-upload-box" id="upload-trigger">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <span class="upload-title">Choose or drop a file</span>
+          <span class="upload-sub">ELF64, C/C++, Rust, Python, Node.js, Ruby, Perl</span>
+          <input type="file" id="file-picker" style="display:none">
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <label class="section-label" for="input-custom-path">Program path</label>
+        <div class="custom-path-bar">
+          <input type="text" id="input-custom-path" class="custom-path-input" placeholder="/path/to/program">
+          <button id="btn-load-custom-path" class="btn btn-secondary btn-sm" type="button">Load</button>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="section-label">File details</div>
+        <div class="intel-table" id="intel-card">
+          <div class="intel-row">
+            <span class="intel-key">Architecture</span>
+            <span class="intel-val" id="intel-arch">—</span>
+          </div>
+          <div class="intel-row">
+            <span class="intel-key">File size</span>
+            <span class="intel-val" id="intel-size">—</span>
+          </div>
+          <div class="intel-row">
+            <span class="intel-key">Entropy</span>
+            <span class="intel-val" id="intel-entropy">—</span>
+          </div>
+          <div class="intel-row">
+            <span class="intel-key">ELF checks</span>
+            <span class="intel-val" id="intel-rust-audit">Pending</span>
+          </div>
+          <div class="intel-row">
+            <span class="intel-key">SHA-256</span>
+            <span class="intel-val hash-text" id="intel-sha256" title="Click to copy">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="drawer-section grow">
+        <div class="presets-toolbar">
+          <span class="section-label" id="catalog-label">Target catalog</span>
+          <div class="preset-filter">
+            <button class="filter-pill active" data-filter="all">All</button>
+            <button class="filter-pill" data-filter="malware">Malware</button>
+            <button class="filter-pill" data-filter="normal">Clean</button>
+          </div>
+        </div>
+        <div class="preset-list" id="preset-list"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Drag & Drop Fullscreen Target Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-modal">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      <h3>Drop a program here</h3>
+      <p>Review the file before starting analysis.</p>
+    </div>
+  </div>
+
+  <!-- Top Instrument Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7v7h4v7h7M17 5h4M3 19h4"/></svg>
+        </div>
+        <div class="brand-text-group">
+          <div class="brand-title-line">
+            <span class="brand-name">SysTrap</span>
+            
+          </div>
+          <span class="brand-sub">Analysis workspace</span>
+        </div>
+      </div>
+
+      <div class="header-divider"></div>
+
+      <div class="status-badge ready" id="engine-status-chip">
+        <span class="status-dot"></span>
+        <span id="engine-status-text">Ready</span>
+      </div>
+    </div>
+
+    <div class="header-center" id="tour-step-target">
+      <button class="target-picker-btn" id="btn-open-presets" title="Choose a program (Ctrl+K)">
+        <span class="target-label">Target</span>
+        <span class="target-name" id="current-target-name">Select target...</span>
+        <span class="target-tag tag-clean" id="current-target-tag">Standby</span>
+        <span class="target-meta mono" id="current-target-meta">—</span>
+        <span class="target-chevron">▾</span>
+      </button>
+    </div>
+
+    <div class="header-right" id="tour-step-actions">
+      <button id="btn-start" class="btn btn-primary" title="Start analysis (Ctrl+Enter)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        <span>Start analysis</span>
+      </button>
+      <button id="btn-stop" class="btn btn-danger hidden" title="Terminate running process immediately">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"/></svg>
+        <span>Stop</span>
+      </button>
+      <button id="btn-report" class="btn btn-secondary" title="Open analysis report">
+        <span>Report</span>
+      </button>
+      <button id="btn-open-manual" class="btn btn-ghost" title="Open guide (?)">
+        <span>Guide</span>
+      </button>
+      <button id="btn-reset" class="btn btn-ghost" title="Reset session telemetry">
+        <span>Reset</span>
+      </button>
+    </div>
+
+    <!-- Live Stream Progress Indicator -->
+    <div id="stream-progress-track" class="stream-progress-track hidden" aria-hidden="true">
+      <div id="stream-progress-bar" class="stream-progress-bar"></div>
+    </div>
+  </header>
+
+  <!-- Main Dual-Rail Workstation -->
+  <div class="workstation-shell">
+
+    <!-- Left Rail: Views, Execution Policy, Active Sample -->
+    <aside class="left-rail">
+      <div class="rail-group" id="tour-step-views">
+        <div class="rail-heading">Views</div>
+        <nav class="rail-nav">
+          <button class="seg-btn active" data-tab="tab-trace">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span class="nav-label">Syscall stream</span>
+          </button>
+          <button class="seg-btn" data-tab="tab-threats">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span class="nav-label">Findings</span>
+            <span class="seg-badge" id="tab-threat-count">0</span>
+          </button>
+          <button class="seg-btn" data-tab="tab-payloads">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
+            <span class="nav-label">Memory</span>
+            <span class="seg-badge" id="tab-dump-count">0</span>
+          </button>
+          <button class="seg-btn" data-tab="tab-network">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span class="nav-label">Network</span>
+            <span class="seg-badge" id="tab-net-count">0</span>
+          </button>
+          <button class="seg-btn" data-tab="tab-evasions">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span class="nav-label">Evasions</span>
+            <span class="seg-badge" id="tab-spoof-count">0</span>
+          </button>
+          <button class="seg-btn" data-tab="tab-dag">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.4 11.1L16.6 6.9M7.4 12.9l9.2 4.2"/></svg>
+            <span class="nav-label">Process tree</span>
+            <span class="seg-badge" id="tab-dag-count">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="rail-divider"></div>
+
+      <div class="rail-group" id="tour-step-policy">
+        <div class="rail-heading">Analysis settings</div>
+
+        <div class="config-field">
+          <span class="config-label">Network access</span>
+          <select id="select-net-mode" class="sr-only-select" aria-hidden="true" tabindex="-1">
+            <option value="monitor" selected>Monitor &amp; classify</option>
+            <option value="none">Block connections</option>
+            <option value="full">Inspect traffic</option>
+          </select>
+          <div class="c-select" id="dd-net-mode" data-target-select="select-net-mode">
+            <button type="button" class="c-select-trigger" aria-haspopup="listbox" aria-expanded="false">
+              <span class="c-select-val">Monitor &amp; classify</span>
+              <span class="c-select-hint mono">audit</span>
+              <svg class="c-select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="c-select-menu hidden" role="listbox">
+              <button type="button" class="c-select-opt active" data-value="monitor" data-label="Monitor &amp; classify" data-hint="audit">
+                <span class="c-opt-text">Monitor &amp; classify</span><span class="c-opt-hint mono">audit</span>
+              </button>
+              <button type="button" class="c-select-opt" data-value="none" data-label="Block connections" data-hint="--net=none">
+                <span class="c-opt-text">Block connections</span><span class="c-opt-hint mono">--net=none</span>
+              </button>
+              <button type="button" class="c-select-opt" data-value="full" data-label="Inspect traffic" data-hint="direct">
+                <span class="c-opt-text">Inspect traffic</span><span class="c-opt-hint mono">direct</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="switch-list">
+          <button type="button" class="toggle-pill active" id="toggle-anti-debug" title="Neutralize RDTSC traps, collapse sleep bombs, cloak TracerPid">
+            <div class="toggle-meta">
+              <span class="toggle-text">Handle evasion checks</span>
+              <span class="toggle-sub">Timing and debugger checks</span>
+            </div>
+            <span class="toggle-switch"></span>
+          </button>
+
+          <input type="checkbox" id="chk-auto-spoof" checked style="display:none">
+          <input type="checkbox" id="chk-isolate" checked disabled style="display:none">
+        </div>
+      </div>
+
+      <div class="rail-group rail-bottom">
+        <button type="button" class="rail-sample-card" id="btn-rail-catalog" title="Choose a program or enter a file path (Ctrl+K)">
+          <div class="rail-sample-top">
+            <span class="rail-sample-kicker">Active target</span>
+            <span class="rail-sample-action">Catalog</span>
+          </div>
+          <div class="rail-sample-name mono" id="rail-sample-name">Loading...</div>
+          <div class="rail-sample-meta" id="rail-sample-meta">—</div>
+        </button>
+
+        <div class="silicon-strip" id="silicon-card" title="System details">
+          <span class="silicon-arch mono" id="silicon-summary">x86-64 / AVX2</span>
+          <span class="silicon-state" id="silicon-sandbox-state">Sandboxed</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Workspace Stage -->
+    <div class="workspace-stage">
+
+      <!-- Architectural Telemetry Meter Strip -->
+      <section class="kpi-strip" id="tour-step-kpis">
+        <div class="kpi-cell" id="pill-risk">
+          <div class="kpi-top">
+            <span class="kpi-label">Risk score</span>
+            <span class="metric-verdict tag-clean" id="hud-risk-verdict">Clean</span>
+          </div>
+          <div class="kpi-bottom">
+            <span class="metric-score" id="hud-risk-score">0/100</span>
+            <span class="kpi-sub mono" id="hud-dag-score">DAG 0/100</span>
+          </div>
+        </div>
+
+        <div class="kpi-cell">
+          <div class="kpi-top">
+            <span class="kpi-label">Syscall stream</span>
+            <span class="kpi-badge-mono" id="hud-latency">—</span>
+          </div>
+          <div class="kpi-bottom">
+            <span class="metric-val" id="hud-syscalls">0</span>
+            <span class="kpi-sub">Boundary traps</span>
+          </div>
+        </div>
+
+        <div class="kpi-cell">
+          <div class="kpi-top">
+            <span class="kpi-label">Evasions defeated</span>
+            <span class="kpi-badge-mono accent" id="hud-spoof-mode">Spoof on</span>
+          </div>
+          <div class="kpi-bottom">
+            <span class="metric-val" id="hud-evasions">0</span>
+            <span class="kpi-sub">Timing &amp; ptrace</span>
+          </div>
+        </div>
+
+        <div class="kpi-cell">
+          <div class="kpi-top">
+            <span class="kpi-label">Payloads &amp; IOCs</span>
+            <span class="kpi-badge-mono purple" id="hud-kc-progress">0/7 KC</span>
+          </div>
+          <div class="kpi-bottom">
+            <span class="metric-val"><span id="hud-payloads">0</span> <small class="kpi-unit">dumps</small> <span class="kpi-slash">/</span> <span id="hud-threats">0</span> <small class="kpi-unit">IOCs</small></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Non-Blocking Analysis Verdict Strip (Slides down on completion after queue drains) -->
+      <div id="verdict-strip" class="verdict-strip hidden" role="status" aria-live="polite">
+        <div class="verdict-strip-left">
+          <span class="verdict-strip-badge tag-clean" id="verdict-strip-badge">Clean</span>
+          <span class="verdict-strip-score mono" id="verdict-strip-score">0/100</span>
+          <span class="verdict-strip-summary" id="verdict-strip-summary">Analysis complete.</span>
+          <span class="verdict-strip-metrics mono" id="verdict-strip-metrics"></span>
+        </div>
+        <div class="verdict-strip-actions">
+          <button id="btn-verdict-dag" class="btn btn-secondary btn-sm" type="button">Inspect Attack Tree</button>
+          <button id="btn-verdict-report" class="btn btn-primary btn-sm" type="button">Open HTML Report</button>
+          <button id="btn-verdict-dismiss" class="btn-icon" type="button" title="Dismiss verdict" aria-label="Dismiss verdict">×</button>
+        </div>
+      </div>
+
+      <!-- Main Workspace Tab Container -->
+      <main class="main-workspace" id="tour-step-stage">
+
+        <!-- Tab 1: Syscall Stream & Register Inspector -->
+        <section id="tab-trace" class="tab-view active">
+          <div class="trace-layout">
+            <div class="syscall-stream-pane">
+              <div class="pane-toolbar">
+                <div class="toolbar-left">
+                  <div class="search-wrap">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <circle cx="11" cy="11" r="8"/>
+                      <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                    </svg>
+                    <input type="text" id="filter-syscalls" class="search-input" placeholder="Filter syscall, PID, or parameter...">
+                  </div>
+                  <div class="category-filters">
+                    <button class="cat-btn active" data-cat="all">All</button>
+                    <button class="cat-btn" data-cat="mem">Memory</button>
+                    <button class="cat-btn" data-cat="proc">Process</button>
+                    <button class="cat-btn" data-cat="fs">Filesystem</button>
+                    <button class="cat-btn" data-cat="net">Network</button>
+                    <button class="cat-btn" data-cat="sync">Sync</button>
+                    <button class="cat-btn" data-cat="spoof">Evasions</button>
+                  </div>
+                </div>
+                <div class="toolbar-right">
+                  <span id="pid-filter-chip" class="pid-filter-chip hidden">
+                    <span id="pid-filter-text">PID</span>
+                    <button id="btn-clear-pid-filter" type="button" title="Clear PID filter">×</button>
+                  </span>
+                  <button id="btn-toggle-registers" class="btn btn-secondary btn-sm" title="Toggle CPU register inspector">
+                    <span id="reg-drawer-label">Show registers</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Pre-Flight Swiss/Apple Editorial Hero -->
+              <div id="preflight-hero" class="preflight-hero">
+                <div class="hero-editorial">
+                  <span class="hero-kicker mono" id="pf-target-path">Selected program</span>
+                  <h1 class="hero-display" id="pf-target-title">Choose a program</h1>
+                  <p class="hero-sub">Run a program and inspect its activity.</p>
+
+                  <div class="hero-actions">
+                    <button id="btn-hero-start" class="btn btn-primary hero-cta" type="button">
+                      <span>Start analysis</span>
+                    </button>
+                    <button id="btn-hero-catalog" class="hero-link-btn" type="button">Change target</button>
+                  </div>
+
+                  <div class="hero-specs">
+                    <div class="hero-spec-item">
+                      <span class="hero-spec-k">Format</span>
+                      <span class="hero-spec-v mono" id="pf-arch">—</span>
+                    </div>
+                    <div class="hero-spec-item">
+                      <span class="hero-spec-k">Size</span>
+                      <span class="hero-spec-v mono" id="pf-size">—</span>
+                    </div>
+                    <div class="hero-spec-item">
+                      <span class="hero-spec-k">Entropy</span>
+                      <span class="hero-spec-v mono" id="pf-entropy">—</span>
+                    </div>
+                    <div class="hero-spec-item">
+                      <span class="hero-spec-k">Isolation</span>
+                      <span class="hero-spec-v mono" id="pf-isolation">Enabled</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="table-scroll-container hidden" id="syscall-table-wrap">
+                <table class="forensic-table" id="table-syscalls">
+                  <thead>
+                    <tr>
+                      <th style="width: 90px;" class="col-time">Time (ms)</th>
+                      <th style="width: 72px;" class="col-pid">PID</th>
+                      <th style="width: 155px;">Syscall</th>
+                      <th style="width: 96px;">Category</th>
+                      <th>Parameters &amp; context</th>
+                      <th style="width: 92px;" class="col-ret">Return</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-syscalls">
+                    <tr class="empty-row"><td colspan="6">Ready for dynamic execution trace.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Docked x86-64 Register Inspector -->
+            <aside class="registers-inspector collapsed" id="registers-inspector">
+              <div class="inspector-header">
+                <div class="insp-title-wrap">
+                  <span class="insp-title">x86-64 registers</span>
+                  <span class="insp-tag" id="reg-active-syscall">Standby</span>
+                </div>
+                <button id="btn-close-registers" class="btn-icon" aria-label="Close registers">×</button>
+              </div>
+
+              <div class="inspector-body">
+                <div class="reg-grid" id="register-grid">
+                  <div class="reg-cell"><span class="reg-k">RAX</span><span class="reg-v" id="reg-rax">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">RBX</span><span class="reg-v" id="reg-rbx">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">RCX</span><span class="reg-v" id="reg-rcx">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">RDX</span><span class="reg-v" id="reg-rdx">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">RSI</span><span class="reg-v" id="reg-rsi">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">RDI</span><span class="reg-v" id="reg-rdi">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">RBP</span><span class="reg-v" id="reg-rbp">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">RSP</span><span class="reg-v" id="reg-rsp">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R8 </span><span class="reg-v" id="reg-r8" >0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R9 </span><span class="reg-v" id="reg-r9" >0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R10</span><span class="reg-v" id="reg-r10">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R11</span><span class="reg-v" id="reg-r11">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R12</span><span class="reg-v" id="reg-r12">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R13</span><span class="reg-v" id="reg-r13">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R14</span><span class="reg-v" id="reg-r14">0x0000000000000000</span></div>
+                  <div class="reg-cell"><span class="reg-k">R15</span><span class="reg-v" id="reg-r15">0x0000000000000000</span></div>
+                  <div class="reg-cell full-span"><span class="reg-k">RIP</span><span class="reg-v" id="reg-rip">0x0000000000000000</span></div>
+                </div>
+
+                <div class="flags-matrix">
+                  <span class="flag-pill" id="flag-cf">CF: 0</span>
+                  <span class="flag-pill" id="flag-zf">ZF: 0</span>
+                  <span class="flag-pill" id="flag-sf">SF: 0</span>
+                  <span class="flag-pill" id="flag-of">OF: 0</span>
+                  <span class="flag-pill" id="flag-tf">TF: 0</span>
+                  <span class="flag-pill" id="flag-if">IF: 1</span>
+                </div>
+
+                <div class="stack-box">
+                  <div class="stack-title">RSP stack dereference</div>
+                  <div class="stack-view" id="stack-view">
+                    <div class="stack-row"><span class="stack-addr">RSP+0x00</span><span class="stack-val">0x00007ffd00000000</span></div>
+                    <div class="stack-row"><span class="stack-addr">RSP+0x08</span><span class="stack-val">0x0000000000000000</span></div>
+                    <div class="stack-row"><span class="stack-addr">RSP+0x10</span><span class="stack-val">0x00007f3200000000</span></div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- Tab 2: Threat Radar & MITRE ATT&CK Matrix -->
+        <section id="tab-threats" class="tab-view">
+          <div class="threats-layout">
+            <div class="threat-hero">
+              <div class="hero-gauge-card">
+                <div class="gauge-ring-wrap">
+                  <svg class="hero-ring" width="84" height="84" viewBox="0 0 90 90">
+                    <circle class="ring-track" cx="45" cy="45" r="38" fill="none" stroke-width="5"/>
+                    <circle class="ring-meter" id="hero-ring-fill" cx="45" cy="45" r="38" fill="none" stroke-width="5" stroke-dasharray="238.76" stroke-dashoffset="238.76"/>
+                  </svg>
+                  <div class="gauge-inner">
+                    <span class="gauge-num" id="hero-risk-score">0</span>
+                    <span class="gauge-denom">/100</span>
+                  </div>
+                </div>
+                <div class="gauge-text">
+                  <div class="gauge-verdict tag-clean" id="hero-risk-verdict">Clean</div>
+                  <div class="gauge-desc">Behavioral risk score</div>
+                </div>
+              </div>
+
+              <div class="kill-chain-card">
+                <div class="kc-title">Kill-chain progression</div>
+                <div class="kc-pipeline">
+                  <div class="kc-step" id="kc-stage-1"><span class="kc-idx">1</span><span class="kc-label">Discovery</span></div>
+                  <div class="kc-step" id="kc-stage-2"><span class="kc-idx">2</span><span class="kc-label">Defense evasion</span></div>
+                  <div class="kc-step" id="kc-stage-3"><span class="kc-idx">3</span><span class="kc-label">Execution (W^X)</span></div>
+                  <div class="kc-step" id="kc-stage-4"><span class="kc-idx">4</span><span class="kc-label">Persistence</span></div>
+                  <div class="kc-step" id="kc-stage-5"><span class="kc-idx">5</span><span class="kc-label">C2 beaconing</span></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="threat-events-container">
+              <div class="pane-toolbar">
+                <span class="pane-title">Threat events</span>
+              </div>
+              <div class="threat-stream" id="threat-stream">
+                <div class="empty-state">No threat events cataloged. Identified MITRE ATT&amp;CK techniques appear here during tracing.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Payload Carver & Hex Inspector -->
+        <section id="tab-payloads" class="tab-view">
+          <div class="payloads-layout">
+            <div class="payloads-master-pane">
+              <div class="pane-toolbar">
+                <span class="pane-title">Carved memory dumps</span>
+                <span class="counter-badge mono" id="payload-count-tag">0 dumps</span>
+              </div>
+              <div class="payload-list" id="payload-list">
+                <div class="empty-state">No payloads carved yet. Processes performing W^X memory transitions or memfd execution appear here.</div>
+              </div>
+            </div>
+
+            <div class="hex-stage-pane">
+              <div class="pane-toolbar">
+                <div class="hex-meta-wrap">
+                  <span class="hex-dump-title" id="hex-title">Hex inspector: standby</span>
+                  <span class="hex-meta-text" id="hex-meta">No dump selected</span>
+                </div>
+                <div class="hex-actions">
+                  <button id="btn-copy-hex" class="btn btn-secondary btn-sm hidden" title="Copy raw hex to clipboard">Copy hex</button>
+                  <button id="btn-download-dump" class="btn btn-primary btn-sm hidden">Download .bin</button>
+                </div>
+              </div>
+
+              <div id="hex-audit-bar" class="hex-audit-bar hidden"></div>
+
+              <div class="hex-ruler-header">
+                <span class="ruler-offset">Offset</span>
+                <span class="ruler-bytes">00 01 02 03 04 05 06 07   08 09 0A 0B 0C 0D 0E 0F</span>
+                <span class="ruler-ascii">ASCII</span>
+              </div>
+
+              <div class="hex-editor-view" id="hex-editor">
+                <div class="empty-state">Select a carved payload on the left to inspect raw 16-byte memory hex and decoded ASCII output.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Network Interceptor -->
+        <section id="tab-network" class="tab-view">
+          <div class="pane-toolbar">
+            <span class="pane-title">Outbound sockets &amp; C2 endpoints</span>
+          </div>
+          <div class="table-scroll-container">
+            <table class="forensic-table">
+              <thead>
+                <tr>
+                  <th style="width: 90px;" class="col-time">Time (ms)</th>
+                  <th style="width: 65px;" class="col-pid">PID</th>
+                  <th style="width: 170px;">Socket family</th>
+                  <th>Remote endpoint</th>
+                  <th style="width: 130px;">Classification</th>
+                  <th style="width: 145px;">Status</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-network">
+                <tr class="empty-row"><td colspan="6">No network socket activity observed yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Tab 5: Neutralized Evasions -->
+        <section id="tab-evasions" class="tab-view">
+          <div class="pane-toolbar">
+            <span class="pane-title">Neutralized evasions &amp; timing traps</span>
+          </div>
+          <div class="table-scroll-container">
+            <table class="forensic-table">
+              <thead>
+                <tr>
+                  <th style="width: 90px;" class="col-time">Time (ms)</th>
+                  <th style="width: 65px;" class="col-pid">PID</th>
+                  <th style="width: 135px;">Category</th>
+                  <th style="width: 240px;">Detected technique</th>
+                  <th>Countermeasure applied</th>
+                  <th style="width: 110px;">Result</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-evasions">
+                <tr class="empty-row"><td colspan="6">No anti-analysis attempts detected yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Tab 6: Interactive D3 Behavioral Attack Tree -->
+        <section id="tab-dag" class="tab-view">
+          <div class="pane-toolbar dag-toolbar">
+            <div class="dag-toolbar-left">
+              <span class="pane-title">Behavioral attack tree</span>
+              <span class="counter-badge mono" id="dag-summary-badge">Awaiting trace</span>
+            </div>
+            <div class="dag-toolbar-controls">
+              <div class="dag-cat-toggles" role="group" aria-label="Filter tree categories">
+                <button type="button" class="dag-filter-btn active" data-dag-cat="threats">Threats</button>
+                <button type="button" class="dag-filter-btn active" data-dag-cat="payloads">Payloads</button>
+                <button type="button" class="dag-filter-btn active" data-dag-cat="network">Network</button>
+              </div>
+              <div class="dag-zoom-controls">
+                <button type="button" id="btn-dag-zoom-out" class="btn btn-secondary btn-sm" title="Zoom out">−</button>
+                <button type="button" id="btn-dag-zoom-in" class="btn btn-secondary btn-sm" title="Zoom in">+</button>
+                <button type="button" id="btn-dag-fit" class="btn btn-secondary btn-sm" title="Fit tree to viewport">Fit view</button>
+                <button type="button" id="btn-dag-toggle-all" class="btn btn-secondary btn-sm" title="Collapse or expand branches">Collapse branches</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="dag-workspace">
+            <div class="dag-canvas-wrap" id="dag-canvas">
+              <div class="empty-state">Launch a trace to explore the live process hierarchy, MITRE ATT&amp;CK threat branches, carved W^X payloads, and network endpoints.</div>
+            </div>
+
+            <!-- Docked Node Forensic Inspector -->
+            <aside class="dag-inspector collapsed" id="dag-inspector">
+              <div class="inspector-header">
+                <div class="insp-title-wrap">
+                  <span class="insp-title">Node inspector</span>
+                  <span class="insp-tag" id="dag-insp-kind">Standby</span>
+                </div>
+                <button id="btn-close-dag-inspector" class="btn-icon" type="button" aria-label="Close node inspector">×</button>
+              </div>
+              <div class="dag-inspector-body" id="dag-inspector-body">
+                <div class="empty-state">Click any node in the attack tree to inspect its telemetry and jump to related artifacts.</div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- Bottom Status Bar -->
+  <footer class="app-footer">
+    <div class="footer-left">
+      <span class="state-dot"></span>
+      <span class="footer-txt">SysTrap</span>
+      <span class="footer-sep">/</span>
+      <span class="footer-txt mono">x86-64</span>
+    </div>
+    <div class="footer-center">
+      <span class="footer-txt mono" id="footer-target-display">Standby</span>
+    </div>
+    <div class="footer-right">
+      <span class="footer-txt mono" id="footer-stats-summary">0 syscalls, 0 evasions, 0 payloads</span>
+      <span class="footer-sep">/</span>
+      <span class="footer-author">Saad Mehmood</span>
+    </div>
+  </footer>
+
+  <!-- Dynamic Spotlight Guided Tour Overlay -->
+  <div id="tour-layer" class="tour-layer hidden" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+    <div id="tour-backdrop" class="tour-backdrop"></div>
+    <div id="tour-spotlight" class="tour-spotlight" aria-hidden="true"></div>
+    <div id="tour-popover" class="tour-popover">
+      <div class="tour-pop-head">
+        <div class="tour-step-meta">
+          <span class="tour-step-badge mono" id="tour-step-badge">01 / 06</span>
+          <div class="tour-dots" id="tour-dots" aria-hidden="true"></div>
+        </div>
+        <button id="btn-tour-close" class="btn-icon" type="button" title="Skip tour (Esc)" aria-label="Skip tour">×</button>
+      </div>
+      <h3 class="tour-title" id="tour-title">—</h3>
+      <p class="tour-desc" id="tour-desc">—</p>
+      <div class="tour-pref-row">
+        <label class="manual-dont-show" for="chk-tour-dont-show">
+          <input type="checkbox" id="chk-tour-dont-show">
+          <span class="manual-checkbox-ui" aria-hidden="true"></span>
+          <span>Don't show again on startup</span>
+        </label>
+      </div>
+      <div class="tour-actions">
+        <button id="btn-tour-skip" class="btn btn-ghost btn-sm" type="button">Skip tour</button>
+        <div class="tour-nav-btns">
+          <button id="btn-tour-prev" class="btn btn-secondary btn-sm" type="button">Back</button>
+          <button id="btn-tour-next" class="btn btn-primary btn-sm" type="button">Next</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Legacy modal element kept hidden for compatibility (never auto-opened) -->
+  <div id="modal-completion" class="completion-modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">Analysis summary</div>
+        <button class="modal-close" id="btn-close-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="verdict-banner" id="modal-verdict-banner">
+          <div class="verdict-title" id="modal-verdict-title">—</div>
+          <p id="modal-verdict-desc">—</p>
+        </div>
+        <div class="modal-metrics">
+          <div class="m-card"><span>Syscalls</span><strong id="m-syscalls">0</strong></div>
+          <div class="m-card"><span>Evasions</span><strong id="m-evasions">0</strong></div>
+          <div class="m-card"><span>Payloads</span><strong id="m-payloads">0</strong></div>
+          <div class="m-card"><span>Duration</span><strong id="m-duration">0 ms</strong></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-modal-open-html" class="btn btn-primary">Open HTML report</button>
+        <button id="btn-modal-close" class="btn btn-secondary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/d3.v7.min.js"></script>
+  <script src="studio.js?v=3.2.0"></script>
+</body>
+</html>

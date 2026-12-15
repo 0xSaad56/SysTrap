@@ -1,0 +1,20 @@
+obj/
+bin/
+tests/bin/
+examples/bin/
+dumps/*
+!dumps/.gitkeep
+reports/
+*.o
+*.pyc
+__pycache__/
+.pytest_cache/
+rust-core/target/
+systrap_report*
+*.dot
+*.graph.json
+/tmp/systrap_*
+docs/aegis/
+AGENTS.md
+docs/project-proposal.*
+docs/SysTrap Capstone Technical Report.*

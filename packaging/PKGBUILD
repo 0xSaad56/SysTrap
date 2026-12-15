@@ -1,0 +1,68 @@
+# Maintainer: Saad Mehmood
+#
+# SysTrap — dynamic syscall-boundary malware analysis sandbox.
+# Arch / BlackArch package. Build deps are only gcc + nasm; the runtime has no
+# external library dependencies by default (SHA-256 is vendored; GTK is opt-in).
+#
+# Build locally from a checkout:
+#     cd packaging && makepkg -si
+# (uses the parent working tree as the source). For an upstream/AUR build,
+# replace the source=() line with the git URL form shown below and run
+# `updpkgsums` / regenerate .SRCINFO.
+
+pkgname=systrap
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Dynamic syscall-boundary malware analysis sandbox (ptrace, AVX2, SHA-NI, MITRE ATT&CK)"
+arch=('x86_64')
+url="https://github.com/saadmehmood/systrap"
+license=('MIT')
+depends=('glibc')
+makedepends=('gcc' 'nasm')
+optdepends=('gtk3: graphical --gui dashboard (build with GUI=1)'
+            'bubblewrap: host isolation for --isolate/--sandbox')
+groups=('blackarch' 'blackarch-malware' 'blackarch-sandbox')
+
+# --- Local build (default): package the surrounding working tree. ---
+# makepkg copies the repo root into $srcdir/$pkgname.
+source=()
+sha256sums=()
+
+# --- Upstream/git build (uncomment to fetch from GitHub instead): ---
+# source=("$pkgname::git+https://github.com/saadmehmood/systrap.git#tag=v$pkgver")
+# sha256sums=('SKIP')
+# pkgver() { cd "$srcdir/$pkgname"; git describe --tags --long | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'; }
+
+prepare() {
+    # For the local build, mirror the working tree (one dir up from packaging/)
+    # into $srcdir so build()/package() have a clean, path-stable copy.
+    if [ ! -d "$srcdir/$pkgname" ]; then
+        mkdir -p "$srcdir/$pkgname"
+        cp -a "$startdir/.."/. "$srcdir/$pkgname"/ 2>/dev/null || true
+        rm -rf "$srcdir/$pkgname/packaging/src" "$srcdir/$pkgname/packaging/pkg"
+    fi
+}
+
+build() {
+    cd "$srcdir/$pkgname"
+    make clean
+    make                       # TUI-only, zero external libs (use `make GUI=1` for GTK)
+    make tests
+}
+
+check() {
+    cd "$srcdir/$pkgname"
+    # Non-fatal: run the behavioural suite if the kernel allows ptrace here.
+    make test-all || echo "WARN: test-all skipped/failed in build sandbox (ptrace perms)"
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -Dm755 bin/systrap            "$pkgdir/usr/bin/systrap"
+    install -Dm644 LICENSE                "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md              "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 AGENTS.md              "$pkgdir/usr/share/doc/$pkgname/AGENTS.md"
+    install -Dm644 docs/SysTrap_Architecture.md "$pkgdir/usr/share/doc/$pkgname/SysTrap_Architecture.md"
+    # Ship the reputation-feed helper so `--net` users can populate reputation.txt.
+    install -Dm755 scripts/fetch-reputation.sh "$pkgdir/usr/share/$pkgname/fetch-reputation.sh"
+}
